@@ -1,0 +1,15 @@
+README.md
+pyproject.toml
+client/audio_recover.py
+client/audio_track.py
+client/init.py
+client/main.py
+client/signaling.py
+p2p_voice_chat.egg-info/PKG-INFO
+p2p_voice_chat.egg-info/SOURCES.txt
+p2p_voice_chat.egg-info/dependency_links.txt
+p2p_voice_chat.egg-info/top_level.txt
+shared/init.py
+shared/massages.py
+signaling_server/init.py
+signaling_server/main.py
