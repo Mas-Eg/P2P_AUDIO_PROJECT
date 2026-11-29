@@ -27,25 +27,19 @@ p2p-voice-chat/
 └── client/
     ├── __init__.py
     ├── main.py             # Точка входа, управление RTCPeerConnection
-    ├── audio_track.py      # Захват микрофона (MediaStreamTrack)
+    ├── audio_track.py      # Захват микрофона 
     ├── audio_receiver.py   # Воспроизведение входящего аудио
     └── signaling.py        # WebSocket-клиент
 ⚙️ Установка и настройка
-1. Системные требования
-Windows: Ничего дополнительно устанавливать не нужно.
 
-2. Установка зависимостей
 Все команды выполняются из корня проекта.
 
-bash
 # 1. Создаем виртуальное окружение
 python -m venv .venv
 
 # 2. Активируем его
 # Windows:
 .venv\Scripts\activate
-# Linux/macOS:
-source .venv/bin/activate
 
 # 3. Устанавливаем зависимости
 pip install -r requirements.txt
@@ -53,16 +47,17 @@ pip install -r requirements.txt
 # 4. Устанавливаем проект в editable-режиме
 pip install -e .
 🚀 Запуск
-Для тестирования потребуется 3 терминала (все они должны работать внутри активированного виртуального окружения .venv).
+Для тестирования потребуется 3 терминала:
 
 Терминал 1: Запуск сигнального сервера
-Сервер принимает WebSocket-подключения и передает SDP-офферы/ответы между клиентами. Аудио через него не идет.
-
+Сервер принимает WebSocket-подключения и передает SDP-офферы/ответы между клиентами.
 bash
 python -m uvicorn signaling_server:app --host 0.0.0.0 --port 8765
+
 Терминал 2: Клиент "Alice"
 bash
 python -m client.main room1 alice localhost:8765
+
 Терминал 3: Клиент "Bob"
 bash
 python -m client.main room1 bob localhost:8765
