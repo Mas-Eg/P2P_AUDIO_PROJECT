@@ -1,38 +1,41 @@
-import asyncio
 import json
 import logging
-import websockets
-from aiortc import RTCSessionDescription, RTCIceCandidate
-from aiortc.sdp import candidate_from_sdp
+
+from websockets.asyncio.client import connect
 
 logger = logging.getLogger(__name__)
 
 
 class SignalingClient:
-    """WebSocket-клиент для обмена SDP и ICE-кандидатами."""
+    """Small WebSocket client for SDP offer/answer exchange."""
 
     def __init__(self, url: str):
         self.url = url
-        self._ws: websockets.WebSocketClientProtocol | None = None
-        self._on_message_callback = None
+        self._ws = None
 
     async def connect(self):
-        self._ws = await websockets.connect(self.url)
-        logger.info(f"Connected to signaling server: {self.url}")
+        self._ws = await connect(
+            self.url,
+            ping_interval=20,
+            ping_timeout=20,
+            max_size=1_000_000,
+        )
+        logger.info("Connected to signaling server: %s", self.url)
 
     async def send(self, message: dict):
-        if self._ws:
-            await self._ws.send(json.dumps(message))
-            logger.debug(f"Sent: {message['type']}")
+        if self._ws is None:
+            raise RuntimeError("Signaling socket is not connected")
+        await self._ws.send(json.dumps(message))
 
     async def listen(self, on_message):
-        """Слушает сообщения и передаёт их в callback."""
-        self._on_message_callback = on_message
+        if self._ws is None:
+            raise RuntimeError("Signaling socket is not connected")
+
         async for raw in self._ws:
             message = json.loads(raw)
-            logger.debug(f"Received: {message.get('type')}")
-            await self._on_message_callback(message)
+            await on_message(message)
 
     async def close(self):
-        if self._ws:
+        if self._ws is not None:
             await self._ws.close()
+            self._ws = None

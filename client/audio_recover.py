@@ -1,56 +1,140 @@
 import asyncio
 import logging
+import queue
+
 import numpy as np
 import sounddevice as sd
+from av import AudioResampler
 from aiortc import MediaStreamTrack
 
 logger = logging.getLogger(__name__)
 
-SAMPLE_RATE = 48000
+SAMPLE_RATE = 48_000
 CHANNELS = 1
+OUTPUT_BLOCK_SAMPLES = 480            # 10 ms device callback blocks
+PLAYBACK_QUEUE_FRAMES = 6             # up to 120 ms queued decoded audio
 
 
 class AudioReceiver:
-    """Принимает AudioFrame от удалённого пира и воспроизводит через динамики."""
+    """
+    Receive decoded WebRTC frames asynchronously.
+    A dedicated sounddevice callback consumes PCM from a bounded queue;
+    it never blocks the asyncio event loop.
+    """
 
-    def __init__(self):
+    def __init__(self, device=None):
+        self._queue: queue.Queue[np.ndarray] = queue.Queue(
+            maxsize=PLAYBACK_QUEUE_FRAMES
+        )
+        self._task: asyncio.Task | None = None
+        self._closed = False
+        self._current = np.empty(0, dtype=np.int16)
+        self._current_offset = 0
+        self._underflow_callbacks = 0
+
         self._output_stream = sd.OutputStream(
+            device=device,
             samplerate=SAMPLE_RATE,
             channels=CHANNELS,
-            dtype=np.int16,
+            dtype="int16",
+            blocksize=OUTPUT_BLOCK_SAMPLES,
+            latency="low",
+            callback=self._output_callback,
         )
         self._output_stream.start()
-        self._task: asyncio.Task | None = None
-        logger.info("AudioReceiver started")
+        logger.info("Playback started: %s Hz, mono", SAMPLE_RATE)
+
+    def _output_callback(self, outdata, frames, time_info, status):
+        # PortAudio calls this on its own audio thread.
+        if status:
+            logger.warning("Playback callback status: %s", status)
+
+        outdata.fill(0)
+        written = 0
+
+        while written < frames:
+            if self._current_offset >= self._current.size:
+                try:
+                    self._current = self._queue.get_nowait()
+                    self._current_offset = 0
+                except queue.Empty:
+                    self._underflow_callbacks += 1
+                    break
+
+            available = self._current.size - self._current_offset
+            count = min(frames - written, available)
+            outdata[written:written + count, 0] = self._current[
+                self._current_offset:self._current_offset + count
+            ]
+            self._current_offset += count
+            written += count
+
+    def _enqueue_audio(self, samples: np.ndarray):
+        if samples.size == 0:
+            return
+
+        # Copy because PyAV-owned frame memory may be reused.
+        chunk = np.asarray(samples, dtype=np.int16).reshape(-1).copy()
+        try:
+            self._queue.put_nowait(chunk)
+        except queue.Full:
+            # Keep the newest audio; stale playback is worse than a short gap.
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._queue.put_nowait(chunk)
+            except queue.Full:
+                logger.debug("Playback queue remained full; dropping frame")
 
     async def handle_track(self, track: MediaStreamTrack):
-        """Бесконечно читает кадры из входящего трека и воспроизводит их."""
-        logger.info(f"Receiving audio track: {track.kind}")
+        logger.info("Receiving remote %s track", track.kind)
+        resampler = AudioResampler(
+            format="s16",
+            layout="mono",
+            rate=SAMPLE_RATE,
+        )
+
         try:
-            while True:
+            while not self._closed:
                 frame = await track.recv()
-                # Конвертируем AudioFrame в numpy-массив
-                audio_array = frame.to_ndarray()
-                # Приводим к int16 и моно
-                if audio_array.ndim > 1:
-                    audio_array = audio_array.mean(axis=0)
-                audio_int16 = audio_array.astype(np.int16)
-                self._output_stream.write(audio_int16)
+                for converted in resampler.resample(frame):
+                    # AudioResampler guarantees the requested format/layout/rate.
+                    samples = converted.to_ndarray().reshape(-1)
+                    self._enqueue_audio(samples)
         except asyncio.CancelledError:
-            logger.info("AudioReceiver cancelled")
-        except Exception as e:
-            logger.error(f"AudioReceiver error: {e}")
+            raise
+        except Exception:
+            if not self._closed:
+                logger.exception("Remote audio receive failed")
         finally:
-            self.stop()
+            logger.info("Remote audio track processing ended")
 
     def start(self, track: MediaStreamTrack):
-        """Запускает обработку трека в фоне."""
+        if self._task and not self._task.done():
+            logger.warning("Audio receiver is already running")
+            return
         self._task = asyncio.create_task(self.handle_track(track))
 
-    def stop(self):
+    async def stop(self):
+        if self._closed:
+            return
+        self._closed = True
+
         if self._task and not self._task.done():
             self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+
         if self._output_stream:
-            self._output_stream.stop()
-            self._output_stream.close()
-        logger.info("AudioReceiver stopped")
+            try:
+                self._output_stream.stop()
+            finally:
+                self._output_stream.close()
+        logger.info(
+            "Playback stopped; callback underflows=%d",
+            self._underflow_callbacks,
+        )

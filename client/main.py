@@ -1,18 +1,17 @@
 import asyncio
 import logging
 import sys
+
 from aiortc import (
     RTCPeerConnection,
     RTCConfiguration,
     RTCIceServer,
     RTCSessionDescription,
-    RTCIceCandidate,
 )
-from aiortc.sdp import candidate_from_sdp
 
-from audio_track import MicrophoneAudioTrack
-from audio_recover import AudioReceiver
-from signaling import SignalingClient
+from .audio_track import MicrophoneAudioTrack
+from .audio_recover import AudioReceiver
+from .signaling import SignalingClient
 
 logging.basicConfig(
     level=logging.INFO,
@@ -20,129 +19,126 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# STUN-сервер для определения публичного IP
+# STUN is enough for many networks, but not all.
+# Add a TURN server (with credentials) for reliable connectivity behind
+# restrictive NATs/firewalls.
 ICE_SERVERS = [
-    RTCIceServer(urls="stun:stun.l.google.com:19302"),
+    RTCIceServer(urls=["stun:stun.l.google.com:19302"]),
 ]
 
 
 class P2PVoiceClient:
-    def __init__(self, room_id: str, client_id: str, server_host: str = "localhost:8765"):
+    def __init__(self, room_id: str, client_id: str, server_host="localhost:8765"):
         self.room_id = room_id
         self.client_id = client_id
-        self.server_host = server_host
-
-        self.pc = RTCPeerConnection(RTCConfiguration(iceServers=ICE_SERVERS))
+        self.pc = RTCPeerConnection(
+            RTCConfiguration(iceServers=ICE_SERVERS)
+        )
         self.local_track = MicrophoneAudioTrack()
         self.receiver = AudioReceiver()
         self.signaling = SignalingClient(
             f"ws://{server_host}/ws/{room_id}/{client_id}"
         )
-        self._is_initiator = False
         self._remote_track_handled = False
-
+        self._closed = False
         self._setup_peer_connection()
 
     def _setup_peer_connection(self):
-        """Настраивает обработчики событий RTCPeerConnection."""
-        # Добавляем локальный аудиотрек
         self.pc.addTrack(self.local_track)
 
-        @self.pc.on("icecandidate")
-        async def on_icecandidate(candidate: RTCIceCandidate):
-            if candidate:
-                await self.signaling.send({
-                    "type": "candidate",
-                    "candidate": candidate.to_sdp(),
-                    "sdpMid": candidate.sdpMid,
-                    "sdpMLineIndex": candidate.sdpMLineIndex,
-                })
-
         @self.pc.on("track")
-        async def on_track(track):
-            logger.info(f"Remote track received: {track.kind}")
+        def on_track(track):
+            logger.info("Remote track received: %s", track.kind)
             if track.kind == "audio" and not self._remote_track_handled:
                 self._remote_track_handled = True
                 self.receiver.start(track)
 
         @self.pc.on("connectionstatechange")
         async def on_connectionstatechange():
-            logger.info(f"Connection state: {self.pc.connectionState}")
-            if self.pc.connectionState == "failed":
-                logger.error("Connection failed")
-                await self.pc.close()
+            state = self.pc.connectionState
+            logger.info("Peer connection state: %s", state)
+            if state == "failed":
+                logger.error("WebRTC connection failed")
+            elif state == "closed":
+                logger.info("WebRTC connection closed")
+
+        @self.pc.on("iceconnectionstatechange")
+        async def on_iceconnectionstatechange():
+            logger.info("ICE connection state: %s", self.pc.iceConnectionState)
+
+    async def _create_offer(self):
+        offer = await self.pc.createOffer()
+        # aiortc gathers ICE candidates as part of setLocalDescription().
+        await self.pc.setLocalDescription(offer)
+        await self.signaling.send({
+            "type": "offer",
+            "sdp": self.pc.localDescription.sdp,
+        })
 
     async def _handle_signaling_message(self, message: dict):
-        """Обрабатывает входящие сигнальные сообщения."""
         msg_type = message.get("type")
 
         if msg_type == "peer_joined":
-            logger.info("Peer joined — creating offer")
-            self._is_initiator = True
-            await self._create_offer()
+            logger.info("Peer joined; creating SDP offer")
+            if self.pc.signalingState == "stable":
+                await self._create_offer()
 
         elif msg_type == "offer":
-            logger.info("Offer received — creating answer")
-            offer = RTCSessionDescription(sdp=message["sdp"], type="offer")
+            logger.info("SDP offer received")
+            offer = RTCSessionDescription(
+                sdp=message["sdp"],
+                type="offer",
+            )
             await self.pc.setRemoteDescription(offer)
             answer = await self.pc.createAnswer()
             await self.pc.setLocalDescription(answer)
             await self.signaling.send({
                 "type": "answer",
                 "sdp": self.pc.localDescription.sdp,
-                "sdpType": self.pc.localDescription.type,
             })
 
         elif msg_type == "answer":
-            logger.info("Answer received")
-            answer = RTCSessionDescription(sdp=message["sdp"], type="answer")
+            logger.info("SDP answer received")
+            answer = RTCSessionDescription(
+                sdp=message["sdp"],
+                type="answer",
+            )
             await self.pc.setRemoteDescription(answer)
 
-        elif msg_type == "candidate":
-            logger.debug("ICE candidate received")
-            candidate = candidate_from_sdp(message["candidate"])
-            candidate.sdpMid = message.get("sdpMid")
-            candidate.sdpMLineIndex = message.get("sdpMLineIndex")
-            await self.pc.addIceCandidate(candidate)
+        elif msg_type == "peer_left":
+            logger.info("The other peer left the room")
 
-    async def _create_offer(self):
-        """Создаёт SDP-оффер и отправляет его второму участнику."""
-        offer = await self.pc.createOffer()
-        await self.pc.setLocalDescription(offer)
-        await self.signaling.send({
-            "type": "offer",
-            "sdp": self.pc.localDescription.sdp,
-            "sdpType": self.pc.localDescription.type,
-        })
+        else:
+            logger.warning("Unknown signaling message: %r", msg_type)
 
     async def run(self):
-        """Запускает клиент: подключается к сигнализации и слушает."""
-        await self.signaling.connect()
-
-        # Отправляем сообщение о присоединении
-        await self.signaling.send({"type": "join", "client_id": self.client_id})
-
         try:
+            await self.signaling.connect()
+            await self.signaling.send({
+                "type": "join",
+                "client_id": self.client_id,
+            })
+            logger.info("Joined room %s as %s", self.room_id, self.client_id)
             await self.signaling.listen(self._handle_signaling_message)
-        except asyncio.CancelledError:
-            pass
         finally:
             await self.cleanup()
 
     async def cleanup(self):
-        """Корректно закрывает все ресурсы."""
-        self.receiver.stop()
+        if self._closed:
+            return
+        self._closed = True
+        logger.info("Cleaning up client resources")
+
+        await self.receiver.stop()
         self.local_track.stop()
         await self.pc.close()
         await self.signaling.close()
-        logger.info("Client cleaned up")
 
 
 async def main():
-    if len(sys.argv) < 4:
-        print("Usage: python main.py <room_id> <client_id> [server_host]")
-        print("Example: python main.py room1 alice localhost:8765")
-        sys.exit(1)
+    if len(sys.argv) < 3:
+        print("Usage: python -m client.main <room_id> <client_id> [server_host]")
+        raise SystemExit(1)
 
     room_id = sys.argv[1]
     client_id = sys.argv[2]
@@ -156,4 +152,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print("\nShutting down...")
+        print("\\nShutting down...")

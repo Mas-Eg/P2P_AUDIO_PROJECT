@@ -1,50 +1,62 @@
-import asyncio
 import json
 import logging
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app=FastAPI()
+app = FastAPI()
 
-rooms: dict[str,list[WebSocket]] = {}
+# room_id -> {client_id: websocket}; one-to-one calls only.
+rooms: dict[str, dict[str, WebSocket]] = {}
+
 
 @app.websocket("/ws/{room_id}/{client_id}")
 async def signaling_endpoint(websocket: WebSocket, room_id: str, client_id: str):
+    room = rooms.setdefault(room_id, {})
+
+    if client_id in room or len(room) >= 2:
+        await websocket.close(code=1008, reason="Room full or client_id already used")
+        return
+
     await websocket.accept()
-    logger.info(f"Client {client_id} connected to room {room_id}")
+    room[client_id] = websocket
+    logger.info("Client %s joined room %s", client_id, room_id)
 
-    if room_id not in rooms:
-        rooms[room_id] = []
-    rooms[room_id].append(websocket)
-
-    if len(rooms[room_id])==2:
-        for ws in rooms[room_id]:
-            if ws!=websocket:
-                await ws.send_json({"type":"peer_joined","peer_id":client_id})
+    # Notify the already connected peer; it will create the offer.
+    for peer_id, peer_ws in list(room.items()):
+        if peer_id != client_id:
+            await peer_ws.send_json({"type": "peer_joined", "peer_id": client_id})
 
     try:
         while True:
             raw = await websocket.receive_text()
-            message = json.loads(raw)
-            logger.info(f"[{room_id}]{client_id}->[{message['type']}]")
-            for ws in rooms[room_id]:
-                if ws!=websocket:
-                    try:
-                        await ws.send_text(raw)
-                    except Exception as e:
-                        logger.warning(f"Client {client_id} disconnected")
+            try:
+                message = json.loads(raw)
+            except json.JSONDecodeError:
+                await websocket.send_json({"type": "error", "message": "Invalid JSON"})
+                continue
+
+            # The server relays signaling only; media never passes through it.
+            for peer_id, peer_ws in list(room.items()):
+                if peer_id == client_id:
+                    continue
+                try:
+                    await peer_ws.send_text(raw)
+                except Exception:
+                    logger.exception("Could not relay message to %s", peer_id)
 
     except WebSocketDisconnect:
-        logger.info(f"Client {client_id} disconnected")
-        rooms[room_id].remove(websocket)
-        if not rooms[room_id]:
-            del rooms[room_id]
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8765)
-
-#cd signaling_server
-#python -m unicorn main:app --host 0.0.0.0 --port 8765
+        logger.info("Client %s disconnected from room %s", client_id, room_id)
+    finally:
+        current_room = rooms.get(room_id)
+        if current_room is not None:
+            current_room.pop(client_id, None)
+            for peer_ws in list(current_room.values()):
+                try:
+                    await peer_ws.send_json({"type": "peer_left", "peer_id": client_id})
+                except Exception:
+                    logger.exception("Could not notify peer about disconnect")
+            if not current_room:
+                rooms.pop(room_id, None)
