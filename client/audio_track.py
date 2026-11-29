@@ -12,12 +12,11 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 48_000
 CHANNELS = 1
-FRAME_SAMPLES = 960                 # 20 ms at 48 kHz
-CAPTURE_QUEUE_FRAMES = 3            # at most 60 ms of queued microphone audio
+FRAME_SAMPLES = 960
+CAPTURE_QUEUE_FRAMES = 3
 
 
 class MicrophoneAudioTrack(MediaStreamTrack):
-    """Capture microphone audio and expose it as timestamped 48 kHz mono PCM."""
 
     kind = "audio"
 
@@ -44,8 +43,6 @@ class MicrophoneAudioTrack(MediaStreamTrack):
         logger.info("Microphone started: %s Hz, mono, 20 ms frames", SAMPLE_RATE)
 
     def _audio_callback(self, indata, frames, time_info, status):
-        # This callback runs on PortAudio's audio thread. Keep it short:
-        # no logging-heavy work, blocking calls, or asyncio.Queue operations.
         if status:
             logger.warning("Microphone callback status: %s", status)
 
@@ -59,7 +56,6 @@ class MicrophoneAudioTrack(MediaStreamTrack):
         try:
             self._queue.put_nowait(chunk)
         except queue.Full:
-            # Prefer fresh speech over stale queued speech.
             try:
                 self._queue.get_nowait()
             except queue.Empty:
@@ -72,7 +68,6 @@ class MicrophoneAudioTrack(MediaStreamTrack):
         try:
             self._loop.call_soon_threadsafe(self._ready.set)
         except RuntimeError:
-            # Event loop is already shutting down.
             pass
 
     async def recv(self) -> AudioFrame:
@@ -84,7 +79,6 @@ class MicrophoneAudioTrack(MediaStreamTrack):
                 samples = self._queue.get_nowait()
             except queue.Empty:
                 self._ready.clear()
-                # Re-check after clear to avoid a lost wake-up.
                 try:
                     samples = self._queue.get_nowait()
                 except queue.Empty:

@@ -18,10 +18,6 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
-
-# STUN is enough for many networks, but not all.
-# Add a TURN server (with credentials) for reliable connectivity behind
-# restrictive NATs/firewalls.
 ICE_SERVERS = [
     RTCIceServer(urls=["stun:stun.l.google.com:19302"]),
 ]
@@ -68,7 +64,6 @@ class P2PVoiceClient:
 
     async def _create_offer(self):
         offer = await self.pc.createOffer()
-        # aiortc gathers ICE candidates as part of setLocalDescription().
         await self.pc.setLocalDescription(offer)
         await self.signaling.send({
             "type": "offer",

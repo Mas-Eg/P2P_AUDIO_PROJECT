@@ -8,7 +8,6 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
-# room_id -> {client_id: websocket}; one-to-one calls only.
 rooms: dict[str, dict[str, WebSocket]] = {}
 
 
@@ -24,7 +23,6 @@ async def signaling_endpoint(websocket: WebSocket, room_id: str, client_id: str)
     room[client_id] = websocket
     logger.info("Client %s joined room %s", client_id, room_id)
 
-    # Notify the already connected peer; it will create the offer.
     for peer_id, peer_ws in list(room.items()):
         if peer_id != client_id:
             await peer_ws.send_json({"type": "peer_joined", "peer_id": client_id})
@@ -38,7 +36,6 @@ async def signaling_endpoint(websocket: WebSocket, room_id: str, client_id: str)
                 await websocket.send_json({"type": "error", "message": "Invalid JSON"})
                 continue
 
-            # The server relays signaling only; media never passes through it.
             for peer_id, peer_ws in list(room.items()):
                 if peer_id == client_id:
                     continue

@@ -7,7 +7,6 @@ logger = logging.getLogger(__name__)
 
 
 class SignalingClient:
-    """Small WebSocket client for SDP offer/answer exchange."""
 
     def __init__(self, url: str):
         self.url = url

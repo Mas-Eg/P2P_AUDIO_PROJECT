@@ -11,16 +11,11 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 48_000
 CHANNELS = 1
-OUTPUT_BLOCK_SAMPLES = 480            # 10 ms device callback blocks
-PLAYBACK_QUEUE_FRAMES = 6             # up to 120 ms queued decoded audio
+OUTPUT_BLOCK_SAMPLES = 480
+PLAYBACK_QUEUE_FRAMES = 6
 
 
 class AudioReceiver:
-    """
-    Receive decoded WebRTC frames asynchronously.
-    A dedicated sounddevice callback consumes PCM from a bounded queue;
-    it never blocks the asyncio event loop.
-    """
 
     def __init__(self, device=None):
         self._queue: queue.Queue[np.ndarray] = queue.Queue(
@@ -45,7 +40,6 @@ class AudioReceiver:
         logger.info("Playback started: %s Hz, mono", SAMPLE_RATE)
 
     def _output_callback(self, outdata, frames, time_info, status):
-        # PortAudio calls this on its own audio thread.
         if status:
             logger.warning("Playback callback status: %s", status)
 
@@ -73,12 +67,10 @@ class AudioReceiver:
         if samples.size == 0:
             return
 
-        # Copy because PyAV-owned frame memory may be reused.
         chunk = np.asarray(samples, dtype=np.int16).reshape(-1).copy()
         try:
             self._queue.put_nowait(chunk)
         except queue.Full:
-            # Keep the newest audio; stale playback is worse than a short gap.
             try:
                 self._queue.get_nowait()
             except queue.Empty:
@@ -100,7 +92,6 @@ class AudioReceiver:
             while not self._closed:
                 frame = await track.recv()
                 for converted in resampler.resample(frame):
-                    # AudioResampler guarantees the requested format/layout/rate.
                     samples = converted.to_ndarray().reshape(-1)
                     self._enqueue_audio(samples)
         except asyncio.CancelledError:
