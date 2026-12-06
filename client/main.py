@@ -21,11 +21,12 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
+logging.getLogger("aioice").setLevel(logging.WARNING)
+
 logger = logging.getLogger(__name__)
 
 
 def create_rtc_configuration() -> RTCConfiguration:
-
     stun_url = os.getenv(
         "P2P_STUN_URL",
         "stun:stun.l.google.com:19302",
@@ -76,12 +77,10 @@ class P2PVoiceClient:
         self._setup_peer_connection()
 
     def _setup_peer_connection(self):
-
         self.pc.addTrack(self.local_track)
 
         @self.pc.on("track")
         def on_track(track):
-
             logger.info(
                 "Remote track received: %s",
                 track.kind,
@@ -93,7 +92,6 @@ class P2PVoiceClient:
 
         @self.pc.on("connectionstatechange")
         async def on_connectionstatechange():
-
             state = self.pc.connectionState
 
             logger.info(
@@ -103,16 +101,13 @@ class P2PVoiceClient:
 
             if state == "failed":
                 logger.error("WebRTC connection failed")
-
             elif state == "connected":
                 logger.info("WebRTC connection established")
-
             elif state == "closed":
                 logger.info("WebRTC connection closed")
 
         @self.pc.on("iceconnectionstatechange")
         async def on_iceconnectionstatechange():
-
             state = self.pc.iceConnectionState
 
             logger.info(
@@ -122,12 +117,10 @@ class P2PVoiceClient:
 
             if state == "failed":
                 logger.error("ICE connection failed")
-
             elif state == "connected":
                 logger.info("ICE connection established")
 
     async def _create_offer(self):
-
         offer = await self.pc.createOffer()
 
         await self.pc.setLocalDescription(offer)
@@ -140,18 +133,15 @@ class P2PVoiceClient:
         logger.info("SDP offer sent")
 
     async def _handle_signaling_message(self, message: dict):
-
         msg_type = message.get("type")
 
         if msg_type == "peer_joined":
-
             logger.info("Peer joined; creating SDP offer")
 
             if self.pc.signalingState == "stable":
                 await self._create_offer()
 
         elif msg_type == "offer":
-
             logger.info("SDP offer received")
 
             offer = RTCSessionDescription(
@@ -173,7 +163,6 @@ class P2PVoiceClient:
             logger.info("SDP answer sent")
 
         elif msg_type == "answer":
-
             logger.info("SDP answer received")
 
             answer = RTCSessionDescription(
@@ -184,20 +173,22 @@ class P2PVoiceClient:
             await self.pc.setRemoteDescription(answer)
 
         elif msg_type == "peer_left":
-
             logger.info("The other peer left the room")
 
-        else:
+        elif msg_type == "error":
+            logger.error(
+                "Signaling server error: %s",
+                message.get("message", "Unknown error"),
+            )
 
+        else:
             logger.warning(
                 "Unknown signaling message: %r",
                 msg_type,
             )
 
     async def run(self):
-
         try:
-
             await self.signaling.connect()
 
             await self.signaling.send({
@@ -216,11 +207,9 @@ class P2PVoiceClient:
             )
 
         finally:
-
             await self.cleanup()
 
     async def cleanup(self):
-
         if self._closed:
             return
 
@@ -238,14 +227,11 @@ class P2PVoiceClient:
 
 
 async def main():
-
     if len(sys.argv) < 3:
-
         print(
             "Usage: python -m client.main "
             "<room_id> <client_id> [server_host]"
         )
-
         raise SystemExit(1)
 
     room_id = sys.argv[1]
@@ -267,9 +253,7 @@ async def main():
 
 
 if __name__ == "__main__":
-
     try:
         asyncio.run(main())
-
     except KeyboardInterrupt:
         print("\nShutting down...")

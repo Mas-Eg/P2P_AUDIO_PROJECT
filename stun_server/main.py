@@ -8,7 +8,7 @@ import struct
 from dataclasses import dataclass
 
 
-# STUN protocol constants (RFC 5389)
+
 MAGIC_COOKIE = 0x2112A442
 
 BINDING_REQUEST = 0x0001
