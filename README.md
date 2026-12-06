@@ -24,7 +24,6 @@
 p2p-voice-chat/
 ├── pyproject.toml          # Конфигурация пакета
 ├── requirements.txt        # Зависимости проекта
-├── README.md               # Документация
 │
 ├── shared/
 │   ├── __init__.py
@@ -38,12 +37,15 @@ p2p-voice-chat/
 │   ├── __init__.py
 │   └── main.py             # STUN-сервер для определения внешнего IP и порта
 │
-└── client/
-    ├── __init__.py
-    ├── main.py             # Точка входа, управление RTCPeerConnection
-    ├── audio_track.py      # Захват микрофона
-    ├── audio_recover.py    # Воспроизведение входящего аудио
-    └── signaling.py        # WebSocket-клиент
+├── client/
+│   ├── __init__.py
+│   ├── main.py             # Точка входа, управление RTCPeerConnection
+│   ├── audio_track.py      # Захват микрофона
+│   ├── audio_recover.py    # Воспроизведение входящего аудио
+│   └── signaling.py        # WebSocket-клиент
+│
+└── README.md  		    # Документация
+
 ```
 
 ## ⚙️ Установка и настройка
